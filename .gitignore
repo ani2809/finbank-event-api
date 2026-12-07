@@ -1,6 +1,8 @@
+
 # Environment variables and secrets
 .env
 .env.*
+!.env.example
 
 # Dependencies
 node_modules/
@@ -14,4 +16,7 @@ npm-debug.log*
 
 # Operating system
 .DS_Store
-!.env.example
+
+# Local database and Kafka backups
+finbank-backup.dump
+kafka-data-backup/
