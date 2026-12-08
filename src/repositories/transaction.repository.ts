@@ -1,5 +1,6 @@
 
 import { pool } from "../config/database.js";
+import type { PoolClient } from "pg";
 
 export interface TransferResult {
   id: string;
@@ -10,6 +11,27 @@ export interface TransferResult {
   transactionType: string;
   createdAt: Date;
 }
+
+// Save the event in the same database transaction as the banking transaction
+const insertOutboxEvent = async (
+  client: PoolClient,
+  transaction: TransferResult
+): Promise<void> => {
+  const payload = {
+    transactionId: transaction.id,
+    transactionType: transaction.transactionType,
+    fromAccountId: transaction.fromAccountId,
+    toAccountId: transaction.toAccountId,
+    amount: transaction.amount,
+    status: transaction.status,
+  };
+
+  await client.query(
+    `INSERT INTO transaction_outbox (transaction_id, payload)
+     VALUES ($1, $2::jsonb)`,
+    [transaction.id, JSON.stringify(payload)]
+  );
+};
 
 // Execute a money transfer
 export const transferMoney = async (
@@ -133,9 +155,14 @@ export const transferMoney = async (
       [fromAccountId, toAccountId, amount, idempotencyKey]
     );
 
+    const transaction = result.rows[0] as TransferResult;
+
+    // Save Kafka event before committing
+    await insertOutboxEvent(client, transaction);
+
     await client.query("COMMIT");
 
-    return result.rows[0] as TransferResult;
+    return transaction;
   } catch (error) {
     await client.query("ROLLBACK");
     throw error;
@@ -259,9 +286,14 @@ export const depositMoney = async (
       [accountId, amount, idempotencyKey]
     );
 
+    const transaction = result.rows[0] as TransferResult;
+
+    // Save Kafka event before committing
+    await insertOutboxEvent(client, transaction);
+
     await client.query("COMMIT");
 
-    return result.rows[0] as TransferResult;
+    return transaction;
   } catch (error) {
     await client.query("ROLLBACK");
     throw error;

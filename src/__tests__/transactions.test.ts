@@ -1,20 +1,17 @@
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
+
 import { buildApp } from "../app.js";
+
 import {
   executeTransfer,
   executeDeposit,
 } from "../services/transaction.service.js";
-import { publishTransactionEvent } from "../services/kafka-producer.service.js";
 
 vi.mock("../services/transaction.service.js", () => ({
   executeTransfer: vi.fn(),
   executeDeposit: vi.fn(),
   getAccountTransactions: vi.fn(),
-}));
-
-vi.mock("../services/kafka-producer.service.js", () => ({
-  publishTransactionEvent: vi.fn().mockResolvedValue(undefined),
 }));
 
 describe("Transaction API", () => {
@@ -70,8 +67,6 @@ describe("Transaction API", () => {
       "test-transfer-001"
     );
 
-    expect(publishTransactionEvent).toHaveBeenCalledTimes(1);
-
     await app.close();
   });
 
@@ -89,6 +84,7 @@ describe("Transaction API", () => {
     });
 
     expect(response.statusCode).toBe(400);
+
     expect(response.json()).toEqual({
       message: "Idempotency-Key header is required",
     });
@@ -119,11 +115,10 @@ describe("Transaction API", () => {
     });
 
     expect(response.statusCode).toBe(400);
+
     expect(response.json()).toEqual({
       message: "Insufficient balance",
     });
-
-    expect(publishTransactionEvent).not.toHaveBeenCalled();
 
     await app.close();
   });
@@ -149,6 +144,7 @@ describe("Transaction API", () => {
     });
 
     expect(response.statusCode).toBe(409);
+
     expect(response.json()).toEqual({
       message: "Idempotency key already used for a different request",
     });
@@ -182,8 +178,6 @@ describe("Transaction API", () => {
       "test-deposit-001"
     );
 
-    expect(publishTransactionEvent).toHaveBeenCalledTimes(1);
-
     await app.close();
   });
 
@@ -206,15 +200,13 @@ describe("Transaction API", () => {
     });
 
     expect(response.statusCode).toBe(400);
+
     expect(response.json()).toEqual({
       message: "Deposit amount must be greater than zero",
     });
 
-    expect(publishTransactionEvent).not.toHaveBeenCalled();
-
     await app.close();
   });
-
 
   it("should return 404 when the sender account does not exist", async () => {
     const app = buildApp();
@@ -237,6 +229,7 @@ describe("Transaction API", () => {
     });
 
     expect(response.statusCode).toBe(404);
+
     expect(response.json()).toEqual({
       message: "Sender account not found",
     });
@@ -265,6 +258,7 @@ describe("Transaction API", () => {
     });
 
     expect(response.statusCode).toBe(404);
+
     expect(response.json()).toEqual({
       message: "Receiver account not found",
     });
@@ -291,6 +285,7 @@ describe("Transaction API", () => {
     });
 
     expect(response.statusCode).toBe(404);
+
     expect(response.json()).toEqual({
       message: "Account not found",
     });
@@ -298,20 +293,16 @@ describe("Transaction API", () => {
     await app.close();
   });
 
-  it("should return 201 even when Kafka event publishing fails", async () => {
+  it("should complete a transfer without publishing directly to Kafka", async () => {
     const app = buildApp();
 
     vi.mocked(executeTransfer).mockResolvedValue(transferResult);
-
-    vi.mocked(publishTransactionEvent).mockRejectedValue(
-      new Error("Kafka unavailable")
-    );
 
     const response = await app.inject({
       method: "POST",
       url: "/api/v1/transfers",
       headers: {
-        "idempotency-key": "test-transfer-kafka-001",
+        "idempotency-key": "test-transfer-outbox-001",
       },
       payload: {
         fromAccountId: "account-001",
@@ -322,11 +313,10 @@ describe("Transaction API", () => {
 
     expect(response.statusCode).toBe(201);
     expect(response.json().id).toBe("transaction-001");
-    expect(publishTransactionEvent).toHaveBeenCalledTimes(1);
+    expect(executeTransfer).toHaveBeenCalledTimes(1);
 
     await app.close();
   });
-
 
   it("should reject a deposit without an idempotency key", async () => {
     const app = buildApp();
@@ -340,6 +330,7 @@ describe("Transaction API", () => {
     });
 
     expect(response.statusCode).toBe(400);
+
     expect(response.json()).toEqual({
       message: "Idempotency-Key header is required",
     });

@@ -1,12 +1,19 @@
 
 import { buildApp } from "./app.js";
+
 import { producer } from "./config/kafka.js";
+
 import { redisClient } from "./config/redis.js";
 
 import {
   startKafkaConsumer,
   stopKafkaConsumer,
 } from "./services/kafka-consumer.service.js";
+
+import {
+  startOutboxPublisher,
+  stopOutboxPublisher,
+} from "./services/outbox-publisher.service.js";
 
 const app = buildApp();
 
@@ -23,13 +30,16 @@ const start = async () => {
     // Start Kafka consumer
     await startKafkaConsumer();
 
+    // Start transactional outbox publisher
+    startOutboxPublisher();
+
     // Start API server
     await app.listen({ port: 3000, host: "0.0.0.0" });
-
     console.log("FinBank API running on port 3000");
   } catch (error) {
     app.log.error(error);
 
+    await stopOutboxPublisher().catch(() => {});
     await stopKafkaConsumer().catch(() => {});
     await producer.disconnect().catch(() => {});
 
@@ -44,6 +54,7 @@ const start = async () => {
 const shutdown = async () => {
   console.log("Shutting down FinBank API...");
 
+  await stopOutboxPublisher().catch(() => {});
   await stopKafkaConsumer().catch(() => {});
   await producer.disconnect().catch(() => {});
 
@@ -52,7 +63,6 @@ const shutdown = async () => {
   }
 
   await app.close();
-
   process.exit(0);
 };
 

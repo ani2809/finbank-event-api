@@ -1,11 +1,11 @@
 
 import { FastifyRequest, FastifyReply } from "fastify";
+
 import {
   executeTransfer,
   getAccountTransactions as fetchAccountTransactions,
   executeDeposit,
 } from "../services/transaction.service.js";
-import { publishTransactionEvent } from "../services/kafka-producer.service.js";
 
 interface TransferRequest {
   fromAccountId: string;
@@ -32,6 +32,7 @@ export const createTransfer = async (
 ) => {
   try {
     const { fromAccountId, toAccountId, amount } = request.body;
+
     const idempotencyKey = request.headers["idempotency-key"];
 
     if (typeof idempotencyKey !== "string" || !idempotencyKey.trim()) {
@@ -54,19 +55,7 @@ export const createTransfer = async (
       idempotencyKey
     );
 
-    try {
-      await publishTransactionEvent({
-  transactionId: transfer.id,
-  transactionType: transfer.transactionType,
-  fromAccountId: transfer.fromAccountId,
-  toAccountId: transfer.toAccountId,
-  amount: transfer.amount,
-  status: transfer.status,
-});
-    } catch (error) {
-      request.log.error(error, "Failed to publish transfer event");
-    }
-
+    // Kafka publishing is handled by the transactional outbox publisher
     return reply.status(201).send(transfer);
   } catch (error: any) {
     if (
@@ -119,6 +108,7 @@ export const getAccountTransactions = async (
     return reply.status(200).send(transactions);
   } catch (error) {
     request.log.error(error);
+
     return reply.status(500).send({
       message: "Failed to retrieve account transactions",
     });
@@ -136,6 +126,7 @@ export const createDeposit = async (
   try {
     const { accountId } = request.params;
     const { amount } = request.body;
+
     const idempotencyKey = request.headers["idempotency-key"];
 
     if (!accountId) {
@@ -162,19 +153,7 @@ export const createDeposit = async (
       idempotencyKey
     );
 
-    try {
-      await publishTransactionEvent({
-  transactionId: deposit.id,
-  transactionType: deposit.transactionType,
-  fromAccountId: deposit.fromAccountId,
-  toAccountId: deposit.toAccountId,
-  amount: deposit.amount,
-  status: deposit.status,
-});
-    } catch (error) {
-      request.log.error(error, "Failed to publish deposit event");
-    }
-
+    // Kafka publishing is handled by the transactional outbox publisher
     return reply.status(201).send(deposit);
   } catch (error: any) {
     if (
@@ -193,6 +172,7 @@ export const createDeposit = async (
     }
 
     request.log.error(error);
+
     return reply.status(500).send({ message: "Deposit failed" });
   }
 };
