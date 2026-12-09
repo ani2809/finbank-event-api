@@ -1,145 +1,178 @@
-
 # FinBank Event API
 
-A backend banking application built with **Node.js, TypeScript, Fastify, PostgreSQL, Apache Kafka, and Redis**.
+A backend banking application built with **TypeScript, Node.js, Fastify, PostgreSQL, Apache Kafka, and Redis**.
 
-The project demonstrates core backend engineering concepts used in financial systems, including transactional consistency, concurrency control, idempotent operations, asynchronous event processing, caching, and containerized deployment.
-
-## Architecture
-
-```text
-                  ┌──────────────────────┐
-                  │      API Client      │
-                  └──────────┬───────────┘
-                             │
-                             ▼
-                  ┌──────────────────────┐
-                  │    Fastify REST API  │
-                  │    Node.js + TS      │
-                  └──────────┬───────────┘
-                             │
-              ┌──────────────┼──────────────┐
-              │              │              │
-              ▼              ▼              ▼
-        ┌──────────┐  ┌────────────┐  ┌────────────┐
-        │PostgreSQL│  │   Redis    │  │   Kafka    │
-        │          │  │   Cache    │  │ Event Bus  │
-        └──────────┘  └────────────┘  └─────┬──────┘
-                                            │
-                                            ▼
-                                   ┌────────────────┐
-                                   │ Kafka Consumer │
-                                   │ Event Handling │
-                                   └────────────────┘
-```
-
-## Technology Stack
-
-| Technology | Purpose |
-|---|---|
-| Node.js | Runtime |
-| TypeScript | Type-safe application development |
-| Fastify | REST API framework |
-| PostgreSQL | Persistent relational data storage |
-| Apache Kafka | Asynchronous event streaming |
-| Redis | API response caching |
-| Docker | Containerization |
-| Docker Compose | Local multi-container orchestration |
-| Jest | Automated testing |
+The project demonstrates transactional banking operations, idempotent API requests, event-driven architecture, reliable event publishing with the Transactional Outbox Pattern, and duplicate-event protection on Kafka consumers.
 
 ## Key Features
 
-### 1. Customer and Account Management
-- Create and retrieve customers.
-- Create bank accounts.
-- Retrieve accounts belonging to a customer.
-- Support checking and savings accounts.
+- **Customer management** — register and list customers.
+- **Account management** — create accounts and retrieve customer accounts.
+- **Money transfers** — transfer funds between accounts using PostgreSQL transactions and row-level locking.
+- **Deposits** — deposit funds with idempotency protection.
+- **Transaction history** — retrieve account transaction history.
+- **Redis caching** — cache customer data.
+- **Kafka integration** — publish and consume banking transaction events.
+- **Transactional Outbox Pattern** — persist business transactions and their corresponding events atomically.
+- **Consumer deduplication** — prevent duplicate event processing using PostgreSQL.
+- **Graceful shutdown** — shut down application services cleanly.
+- **Automated tests** — test repositories, services, API routes, caching, and Kafka-related functionality.
 
-### 2. Banking Transactions
-- Deposit funds into accounts.
-- Transfer funds between accounts.
-- Retrieve account transaction history.
-- Maintain transaction status and transaction types.
+## Technology Stack
 
-### 3. Transactional Consistency
-Banking operations use PostgreSQL transactions to maintain data consistency.
+| Component | Technology |
+|---|---|
+| Runtime | Node.js |
+| Language | TypeScript |
+| API framework | Fastify 5 |
+| Database | PostgreSQL 17 |
+| Event streaming | Apache Kafka 4.1.1 |
+| Kafka client | KafkaJS |
+| Caching | Redis 7 |
+| Testing | Vitest |
+| Containerization | Docker and Docker Compose |
 
-Key implementation concepts:
-- Explicit `BEGIN`, `COMMIT`, and `ROLLBACK`.
-- Row-level locking using `SELECT FOR UPDATE`.
-- Atomic balance updates and transaction records.
-- Protection against concurrent account updates.
-- Idempotency to prevent duplicate transaction processing.
+## Architecture
 
-### 4. Event-Driven Architecture
-Apache Kafka is used to publish banking transaction events.
+```mermaid
+flowchart TD
+    Client[Client Application]
+    API[Fastify API - TypeScript]
+    Services[Business Services]
+    DB[(PostgreSQL)]
+    Outbox[Transactional Outbox]
+    Publisher[Outbox Publisher]
+    Kafka[Apache Kafka]
+    Consumer[Kafka Consumer]
+    Dedup[(Processed Events)]
+    Redis[(Redis Cache)]
 
-- Kafka topic: `banking.transactions`
-- Three partitions.
-- Transaction identifiers used as message keys.
-- Kafka producer and consumer integration.
-- Consumer group: `finbank-transaction-consumers`.
+    Client --> API
+    API --> Services
+    Services --> DB
+    Services --> Redis
+    Services --> Outbox
+    Outbox --> Publisher
+    Publisher --> Kafka
+    Kafka --> Consumer
+    Consumer --> Dedup
+```
 
-This demonstrates asynchronous communication and event-driven backend design.
+### Banking transaction flow
 
-### 5. Redis Caching
-Redis is integrated to improve read performance.
+1. The client submits a banking operation to the API.
+2. The API validates the request and executes the business operation.
+3. PostgreSQL commits the transaction and its corresponding outbox event in the same database transaction.
+4. The outbox publisher retrieves pending events and publishes them to Kafka.
+5. After successful publication, the outbox record is marked as `PUBLISHED`.
+6. The Kafka consumer checks the event against the `processed_events` table to prevent duplicate processing.
 
-- Customer list caching.
-- Cache expiration using TTL.
-- Cache invalidation when customer data changes.
-- Fallback to PostgreSQL when cache data is unavailable.
+## Transactional Outbox Pattern
 
-### 6. Automated Testing
-Automated tests cover core application functionality, including:
-- Customer services.
-- Banking operations.
-- Transaction processing.
-- Cache behavior.
-- Error handling and validation.
+Publishing directly to Kafka after committing a database transaction can create a reliability problem: the database operation may succeed while Kafka is unavailable.
+
+This project uses the Transactional Outbox Pattern to address that problem.
+
+The banking transaction and its event record are saved in the same PostgreSQL transaction.
+
+**Example scenarios:**
+
+- If the database transaction fails, neither the banking operation nor its outbox event is committed.
+- If Kafka is unavailable after the database commit, the outbox event remains `PENDING`.
+- The publisher retries pending events when Kafka becomes available.
+- After successful publication, the event is marked `PUBLISHED`.
+
+The publisher also tracks retry attempts and the last publishing error.
+
+### Delivery guarantees and duplicate handling
+
+The publishing flow provides **at-least-once delivery**, not exactly-once delivery.
+
+For example, Kafka may accept an event successfully, but the application could crash before updating the outbox record. On restart, the publisher may send the same event again.
+
+To handle this, the consumer uses a PostgreSQL `processed_events` table with a unique transaction ID.
+
+This allows duplicate events to be identified and skipped.
+
+## API Endpoints
+
+Base URL: `http://localhost:3000`
+
+### Customers
+
+| Method | Endpoint | Description |
+|---|---|---|
+| POST | `/api/v1/customers` | Register a customer |
+| GET | `/api/v1/customers` | List customers |
+
+### Accounts
+
+| Method | Endpoint | Description |
+|---|---|---|
+| POST | `/api/v1/accounts` | Create an account |
+| GET | `/api/v1/customers/:customerId/accounts` | List accounts for a customer |
+
+### Transactions
+
+| Method | Endpoint | Description |
+|---|---|---|
+| POST | `/api/v1/transfers` | Create a money transfer |
+| GET | `/api/v1/accounts/:accountId/transactions` | Retrieve account transaction history |
+| POST | `/api/v1/accounts/:accountId/deposit` | Deposit money into an account |
+
+For deposit requests, provide an `Idempotency-Key` header to protect against duplicate submissions.
 
 ## Project Structure
 
 ```text
 finbank-event-api/
-│
+├── database/
+│   └── migrations/
 ├── src/
+│   ├── __tests__/
 │   ├── config/
 │   │   ├── database.ts
 │   │   ├── kafka.ts
 │   │   └── redis.ts
-│   │
 │   ├── controllers/
+│   │   ├── account.controller.ts
+│   │   ├── customer.controller.ts
+│   │   └── transaction.controller.ts
+│   ├── repositories/
+│   │   ├── account.repository.ts
+│   │   ├── customer.repository.ts
+│   │   └── transaction.repository.ts
 │   ├── routes/
+│   │   ├── account.routes.ts
+│   │   ├── customer.routes.ts
+│   │   └── transaction.routes.ts
 │   ├── services/
-│   │   └── cache.service.ts
-│   │
-│   ├── consumers/
-│   ├── producers/
-│   ├── __tests__/
-│   │
+│   │   ├── account.service.ts
+│   │   ├── cache.service.ts
+│   │   ├── customer.service.ts
+│   │   ├── kafka-consumer.service.ts
+│   │   ├── kafka-producer.service.ts
+│   │   ├── outbox-publisher.service.ts
+│   │   └── transaction.service.ts
+│   ├── app.ts
 │   └── server.ts
-│
+├── .env.example
 ├── docker-compose.yml
 ├── Dockerfile
-├── .dockerignore
-├── .env.example
 ├── package.json
-├── tsconfig.json
-└── README.md
+└── tsconfig.json
 ```
-
-*The directory listing above highlights the main components; individual files may vary as the project evolves.*
 
 ## Getting Started
 
 ### Prerequisites
 
-Install:
+Install the following:
+
+- Node.js
+- npm
 - Docker Desktop
 - Git
-
-Docker Compose is included with Docker Desktop.
 
 ### 1. Clone the repository
 
@@ -149,7 +182,13 @@ git clone https://github.com/ani2809/finbank-event-api.git
 cd finbank-event-api
 ```
 
-### 2. Configure environment variables
+### 2. Install dependencies
+
+```bash
+npm install
+```
+
+### 3. Configure environment variables
 
 Create your local environment file:
 
@@ -157,7 +196,7 @@ Create your local environment file:
 cp .env.example .env
 ```
 
-Update `.env` with your local configuration.
+Update `.env` with your local PostgreSQL password.
 
 Example:
 
@@ -169,24 +208,30 @@ DB_PORT=5433
 DB_NAME=finbank
 DB_USER=finbank
 DB_PASSWORD=your_local_password
-
-REDIS_URL=redis://localhost:6379
-KAFKA_BROKERS=localhost:9092
 ```
 
-### 3. Start the application
+Do not commit `.env` or expose database credentials.
 
-Build and start all services:
+### 4. Start infrastructure using Docker Compose
+
+The Compose configuration starts:
+
+- PostgreSQL
+- Apache Kafka
+- Redis
+- FinBank API
+
+The PostgreSQL volume is configured as an external Docker volume. If it does not already exist, create it before starting Compose:
 
 ```bash
-docker compose up -d --build
+docker volume create finbank_pgdata
 ```
 
-This starts:
-- FinBank API
-- PostgreSQL
-- Redis
-- Apache Kafka
+Start the application:
+
+```bash
+docker compose up --build -d
+```
 
 Check container status:
 
@@ -200,71 +245,81 @@ View application logs:
 docker compose logs -f api
 ```
 
-### 4. Verify the API
-
-Health and API endpoints can be tested using curl or an API client.
-
-For example:
-
-```bash
-curl http://localhost:3000/api/v1/customers
-```
-
-## API Endpoints
-
-Base URL:
+The API is available at:
 
 ```text
-http://localhost:3000/api/v1
+http://localhost:3000
 ```
 
-| Method | Endpoint | Description |
-|---|---|---|
-| POST | `/customers` | Create a customer |
-| GET | `/customers` | Retrieve customers |
-| POST | `/accounts` | Create a bank account |
-| GET | `/customers/:customerId/accounts` | Retrieve customer accounts |
-| POST | `/accounts/:accountId/deposit` | Deposit funds |
-| POST | `/transfers` | Transfer funds |
-| GET | `/accounts/:accountId/transactions` | Retrieve transaction history |
+### 5. Run locally without the API container
 
-### Example: Create a Customer
+If you prefer to run the API directly through Node.js, start the infrastructure services first:
 
 ```bash
-curl -X POST http://localhost:3000/api/v1/customers \
-  -H "Content-Type: application/json" \
-  -d '{
-    "name": "Alice Brown",
-    "email": "alice@example.com"
-  }'
+docker compose up -d postgres kafka redis
 ```
 
-### Example: Retrieve Customers
+Then start the application:
 
 ```bash
-curl http://localhost:3000/api/v1/customers
+npm run dev
 ```
 
-### Example: Retrieve Account Transactions
+When running locally, the API uses the host PostgreSQL port `5433`. Inside Docker Compose, it connects to PostgreSQL using the service hostname `postgres` and port `5432`.
 
-```bash
-curl http://localhost:3000/api/v1/accounts/ACCOUNT_ID/transactions
-```
+## Kafka Configuration
 
-*Replace `ACCOUNT_ID` with an actual account UUID.*
+Kafka runs in KRaft mode, without requiring a separate ZooKeeper service.
+
+| Setting | Value |
+|---|---|
+| Kafka version | 4.1.1 |
+| Internal broker | `kafka:29092` |
+| External broker | `localhost:9092` |
+| Default partitions | 3 |
+| Consumer group | `finbank-transaction-consumers` |
+| Transaction topic | `banking.transactions` |
+
+The API uses the internal broker address when running inside Docker Compose.
+
+## Redis Configuration
+
+Redis is used for customer-data caching.
+
+| Setting | Value |
+|---|---|
+| Image | `redis:7-alpine` |
+| Host port | `6379` |
+| Persistence | Append-only file enabled |
+
+## Database
+
+PostgreSQL stores banking data and event-processing records.
+
+The project uses database transactions and row-level locking to protect concurrent banking operations.
+
+Important tables include:
+
+- `customers`
+- `accounts`
+- `transactions`
+- `transaction_outbox`
+- `processed_events`
+
+The outbox stores events awaiting publication. The processed-events table supports consumer deduplication.
 
 ## Running Tests
-
-Install dependencies:
-
-```bash
-npm install
-```
 
 Run the automated test suite:
 
 ```bash
 npm test
+```
+
+Run tests in watch mode:
+
+```bash
+npm run test:watch
 ```
 
 Build the TypeScript application:
@@ -273,54 +328,67 @@ Build the TypeScript application:
 npm run build
 ```
 
-## Docker Compose Services
+Start the compiled application:
 
-| Service | Container | Port |
-|---|---|---|
-| API | finbank-api | 3000 |
-| PostgreSQL | finbank-postgres | 5433 |
-| Kafka | finbank-kafka | 9092 |
-| Redis | finbank-redis | 6379 |
+```bash
+npm start
+```
 
-The application containers communicate through the Docker Compose network using service names.
+The project test suite currently contains **70 passing tests across 9 test files**.
 
-Persistent Docker volumes are used for database, Kafka, and Redis data.
+## Docker Commands
 
-Stop the services:
+Start all services:
+
+```bash
+docker compose up -d
+```
+
+Rebuild and start:
+
+```bash
+docker compose up --build -d
+```
+
+View running services:
+
+```bash
+docker compose ps
+```
+
+View API logs:
+
+```bash
+docker compose logs -f api
+```
+
+Stop services without deleting persistent data:
 
 ```bash
 docker compose down
 ```
 
-This stops and removes containers but preserves named volumes.
+**Important:** Avoid `docker compose down -v` when you want to preserve database, Kafka, and Redis data.
 
-**Important:** Avoid `docker compose down -v` if you want to retain your local database, Kafka, and Redis data.
+## Future Improvements
 
-## Engineering Concepts Demonstrated
+Potential areas for further development:
 
-This project focuses on practical backend engineering principles:
-
-- REST API design and service-layer separation.
-- TypeScript and asynchronous programming.
-- Relational database modeling.
-- ACID transactions and rollback handling.
-- Pessimistic locking and concurrency control.
-- Idempotent transaction processing.
-- Event-driven architecture with Kafka.
-- Kafka producers, consumers, partitions, and consumer groups.
-- Redis caching and invalidation.
-- Automated testing.
-- Docker containerization and service orchestration.
-
-## Future Enhancements
-
-Potential future improvements:
-- Cloud deployment.
-- Authentication and authorization.
-- Transactional outbox pattern.
-- Enhanced observability and monitoring.
+- Multi-instance outbox publishing using PostgreSQL row locking and `FOR UPDATE SKIP LOCKED`.
+- Dead-letter topic and poison-message handling.
+- Improved retry strategies with exponential backoff.
+- Kafka consumer lag monitoring and alerting.
+- Distributed tracing and centralized observability.
+- OAuth 2.0 / OpenID Connect authentication and authorization.
+- Kubernetes deployment and horizontal scaling.
+- CI/CD pipeline enhancements.
 
 ## Author
 
-**FinBank Event API**  
-A backend engineering portfolio project demonstrating transactional banking workflows and event-driven system design.
+**Anirudh Prasad**
+
+GitHub: https://github.com/ani2809
+
+---
+
+*This project is a portfolio implementation demonstrating backend engineering, database transaction management, event-driven architecture, and distributed-systems reliability patterns.*
